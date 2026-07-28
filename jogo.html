@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <title>Eco-Farm: Mercado Detalhado</title>
+    <style>
+        body { margin: 0; background: #1a1a1a; font-family: 'Segoe UI', sans-serif; overflow: hidden; color: white; user-select: none; }
+        
+        #hud {
+            position: absolute; top: 15px; left: 15px; z-index: 10;
+            display: flex; flex-direction: column; gap: 8px; pointer-events: none;
+        }
+        .status { 
+            background: rgba(0,0,0,0.85); padding: 10px 15px; border-radius: 8px; 
+            border-left: 5px solid #4caf50; font-size: 14px; box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+        }
+        .xp-bar { width: 100%; height: 8px; background: #333; border-radius: 4px; margin-top: 5px; overflow: hidden; }
+        #xp-fill { width: 0%; height: 100%; background: #2196f3; transition: 0.3s; }
+        .selected { border: 3px solid #ffeb3b !important; background: rgba(255, 235, 59, 0.2) !important; transform: scale(1.05); }
+
+        #overlay-noite {
+            position: absolute; width: 100%; height: 100%; pointer-events: none;
+            background: rgba(10, 10, 50, 0); z-index: 50; transition: background 2s;
+        }
+
+        #cena-loja {
+            display: none; position: absolute; width: 100%; height: 100%;
+            background: rgba(20, 15, 10, 0.98); z-index: 100; 
+            flex-direction: column; align-items: center; justify-content: center;
+        }
+        .prateleira { display: flex; gap: 15px; background: #5d4037; padding: 20px; border-radius: 15px; border: 4px solid #3e2723; }
+        .item-loja { background: white; color: #333; padding: 12px; border-radius: 10px; text-align: center; width: 110px; font-size: 12px; }
+        .btn-buy { background: #4caf50; color: white; border: none; padding: 8px; border-radius: 5px; cursor: pointer; width: 100%; font-weight: bold; margin-top: 5px; }
+        .btn-exit { margin-top: 25px; padding: 12px 50px; background: #d32f2f; color: white; border: none; border-radius: 30px; cursor: pointer; font-weight: bold; }
+
+        canvas { display: block; }
+    </style>
+</head>
+<body>
+
+    <div id="overlay-noite"></div>
+
+    <div id="hud">
+        <div class="status">
+            💰 Dinheiro: <b>$<span id="m-val">0</span></b> | Nível <b id="lvl-val">1</b>
+            <div class="xp-bar"><div id="xp-fill"></div></div>
+        </div>
+        <div class="status" id="s-tomate">1. Tomate 🍅 (<span id="q-tomate">0</span>)</div>
+        <div class="status" id="s-couve">2. Couve 🥬 (<span id="q-couve">0</span>)</div>
+        <div class="status" id="s-abobora">3. Abóbora 🎃 (<span id="q-abobora">0</span>)</div>
+        <div class="status" id="s-regador">4. Regador 💧</div>
+        <div class="status" id="h-energy">⚡ Energia: <span id="e-val">100</span>%</div>
+    </div>
+
+    <div id="cena-loja">
+        <h2 style="color: #fbc02d;">🏪 MERCADO CENTRAL</h2>
+        <p id="loja-money-display" style="font-size: 20px;">Saldo: $0</p>
+        <div class="prateleira">
+            <div class="item-loja">🍅<br>Tomate<br><b>$5</b><button class="btn-buy" onclick="comprar('tomate', 5)">Comprar</button></div>
+            <div class="item-loja">🥬<br>Couve<br><b>$12</b><button class="btn-buy" onclick="comprar('couve', 12)">Comprar</button></div>
+            <div class="item-loja">🎃<br>Abóbora<br><b>$25</b><button class="btn-buy" onclick="comprar('abobora', 25)">Comprar</button></div>
+            <div class="item-loja">🔋<br>Energia Máx<br><b>$150</b><button class="btn-buy" onclick="melhorar()">Melhorar</button></div>
+        </div>
+        <button class="btn-exit" onclick="sairLoja()">SAIR DA LOJA</button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+        function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+        window.onresize = resize; resize();
+
+        const CATALOGO = {
+            tomate: { emoji: "🍅", tempo: 3000, lucro: 15, xp: 10 },
+            couve: { emoji: "🥬", tempo: 7000, lucro: 35, xp: 25 },
+            abobora: { emoji: "🎃", tempo: 15000, lucro: 80, xp: 60 }
+        };
+
+        let save = JSON.parse(localStorage.getItem('farmSuperSave')) || {
+            money: 50, energy: 100, maxEnergy: 100, level: 1, xp: 0, landUnlocked: false,
+            seeds: { tomate: 5, couve: 0, abobora: 0 }
+        };
+
+        let selectedTool = "tomate";
+        let mode = "fazenda";
+        let dayTime = 0;
+        const keys = {};
+        const floatingTexts = [];
+        
+        const arvores = [];
+        for(let i=0; i<12; i++) {
+            arvores.push({ x: Math.random()*2500, y: Math.random()*1500 });
+        }
+
+        const player = { x: 500, y: 500, w: 40, h: 55, spd: 5 };
+        const mercado = { x: 50, y: 300, w: 180, h: 140 }; // Aumentado para detalhes
+        const cama = { x: 50, y: 50, w: 100, h: 80 };
+        const placaExpansao = { x: 1050, y: 400, w: 70, h: 90 };
+        
+        const canteirosSet1 = [];
+        const canteirosSet2 = [];
+
+        for(let i=0; i<3; i++) {
+            for(let j=0; j<3; j++) {
+                canteirosSet1.push({ x: 400 + i*140, y: 300 + j*110, w: 110, h: 90, stage: 0, time: 0, plant: null, watered: false });
+                canteirosSet2.push({ x: 1200 + i*140, y: 300 + j*110, w: 110, h: 90, stage: 0, time: 0, plant: null, watered: false });
+            }
+        }
+
+        window.onkeydown = e => { 
+            keys[e.code] = true; 
+            if(["Digit1","Digit2","Digit3","Digit4"].includes(e.code)) {
+                selectedTool = ["tomate","couve","abobora","regador"][parseInt(e.key)-1];
+            }
+            if(e.code === "Space") interagir();
+            updateUI();
+        };
+        window.onkeyup = e => keys[e.code] = false;
+
+        function addFloatingText(val, x, y) { floatingTexts.push({ val, x, y, alpha: 1 }); }
+
+        function comprar(tipo, preco) {
+            if (save.money >= preco) { save.money -= preco; save.seeds[tipo]++; saveData(); updateUI(); }
+        }
+
+        function melhorar() {
+            if(save.money >= 150) { save.money -= 150; save.maxEnergy += 50; save.energy = save.maxEnergy; saveData(); updateUI(); }
+        }
+
+        function interagir() {
+            if(mode !== "fazenda") return;
+            if(!save.landUnlocked && colisao(player, placaExpansao)) {
+                if(save.money >= 300) { save.money -= 300; save.landUnlocked = true; addFloatingText("EXPANDIDO!", player.x, player.y); }
+                else { addFloatingText("$300 necessário", player.x, player.y); }
+                saveData(); updateUI(); return;
+            }
+            if(colisao(player, cama)) {
+                mode = "dormindo"; dayTime = 0;
+                setTimeout(() => { save.energy = save.maxEnergy; mode = "fazenda"; saveData(); updateUI(); }, 1500);
+                return;
+            }
+            const todos = save.landUnlocked ? [...canteirosSet1, ...canteirosSet2] : canteirosSet1;
+            todos.forEach(c => {
+                if(colisao(player, c)) {
+                    if(selectedTool === "regador" && c.stage === 1 && !c.watered) { c.watered = true; save.energy -= 2; }
+                    else if(c.stage === 0 && save.seeds[selectedTool] > 0 && save.energy >= 10) {
+                        c.stage = 1; c.plant = CATALOGO[selectedTool]; c.time = Date.now(); c.watered = false;
+                        save.seeds[selectedTool]--; save.energy -= 10;
+                    }
+                    else if(c.stage === 2) {
+                        save.money += c.plant.lucro; save.xp += c.plant.xp;
+                        addFloatingText("+$"+c.plant.lucro, c.x + 20, c.y);
+                        c.stage = 0; c.watered = false; checkLevel();
+                    }
+                    saveData(); updateUI();
+                }
+            });
+        }
+
+        function checkLevel() {
+            let next = save.level * 100;
+            if(save.xp >= next) { save.xp -= next; save.level++; save.maxEnergy += 20; save.energy = save.maxEnergy; }
+        }
+
+        function colisao(a, b) { return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y; }
+        function saveData() { localStorage.setItem('farmSuperSave', JSON.stringify(save)); }
+        function sairLoja() { document.getElementById("cena-loja").style.display = "none"; mode = "fazenda"; player.x = 260; }
+
+        function updateUI() {
+            document.getElementById("m-val").innerText = save.money;
+            document.getElementById("loja-money-display").innerText = "Saldo: $" + save.money;
+            document.getElementById("lvl-val").innerText = save.level;
+            document.getElementById("xp-fill").style.width = (save.xp / (save.level * 100)) * 100 + "%";
+            document.getElementById("e-val").innerText = Math.floor(save.energy);
+            document.getElementById("q-tomate").innerText = save.seeds.tomate;
+            document.getElementById("q-couve").innerText = save.seeds.couve;
+            document.getElementById("q-abobora").innerText = save.seeds.abobora;
+            ["tomate","couve","abobora","regador"].forEach((t, i) => {
+                document.getElementById("s-" + t).className = selectedTool === t ? "status selected" : "status";
+            });
+        }
+
+        function drawMarket(m) {
+            // Sombra
+            ctx.fillStyle = "rgba(0,0,0,0.2)";
+            ctx.fillRect(m.x+5, m.y+m.h-10, m.w, 15);
+            // Paredes (Tijolo)
+            ctx.fillStyle = "#8d6e63"; ctx.fillRect(m.x, m.y, m.w, m.h);
+            ctx.fillStyle = "#795548"; ctx.fillRect(m.x, m.y + m.h - 10, m.w, 10); // Base
+            // Telhado
+            ctx.fillStyle = "#5d4037";
+            ctx.beginPath();
+            ctx.moveTo(m.x - 15, m.y);
+            ctx.lineTo(m.x + m.w/2, m.y - 40);
+            ctx.lineTo(m.x + m.w + 15, m.y);
+            ctx.fill();
+            // Porta
+            ctx.fillStyle = "#3e2723"; ctx.fillRect(m.x + m.w/2 - 25, m.y + m.h - 60, 50, 50);
+            // Janelas
+            ctx.fillStyle = "#81d4fa";
+            ctx.fillRect(m.x + 15, m.y + 30, 35, 35); // Janela Esq
+            ctx.fillRect(m.x + m.w - 50, m.y + 30, 35, 35); // Janela Dir
+            // Moldura Janela
+            ctx.strokeStyle = "#white"; ctx.lineWidth = 2;
+            ctx.strokeRect(m.x + 15, m.y + 30, 35, 35);
+            ctx.strokeRect(m.x + m.w - 50, m.y + 30, 35, 35);
+            // Placa
+            ctx.fillStyle = "#fbc02d"; ctx.fillRect(m.x + m.w/2 - 40, m.y - 15, 80, 25);
+            ctx.fillStyle = "black"; ctx.font = "bold 14px Arial"; ctx.fillText("SHOP", m.x + m.w/2 - 20, m.y + 3);
+        }
+
+        function drawTree(x, y) {
+            ctx.fillStyle = "#3e2723"; ctx.fillRect(x+15, y+30, 10, 20);
+            ctx.fillStyle = "#1b5e20"; ctx.beginPath(); ctx.arc(x+20, y+20, 25, 0, Math.PI*2); ctx.fill();
+            ctx.fillStyle = "#2e7d32"; ctx.beginPath(); ctx.arc(x+10, y+15, 18, 0, Math.PI*2); ctx.fill();
+        }
+
+        function loop() {
+            if(mode === "fazenda") {
+                dayTime++;
+                let noiteOp = 0;
+                if(dayTime > 1200) noiteOp = (dayTime - 1200) / 800 * 0.75;
+                document.getElementById("overlay-noite").style.background = `rgba(10, 10, 50, ${noiteOp})`;
+                if(dayTime > 2000) dayTime = 2000;
+
+                let spd = save.energy <= 0 ? 1 : player.spd;
+                if (keys["KeyW"] || keys["ArrowUp"]) player.y -= spd;
+                if (keys["KeyS"] || keys["ArrowDown"]) player.y += spd;
+                if (keys["KeyA"] || keys["ArrowLeft"]) player.x -= spd;
+                if (keys["KeyD"] || keys["ArrowRight"]) player.x += spd;
+
+                if(colisao(player, mercado)) { mode = "loja"; document.getElementById("cena-loja").style.display = "flex"; }
+                
+                const todos = [...canteirosSet1, ...canteirosSet2];
+                todos.forEach(c => { if(c.stage === 1 && c.watered && Date.now() - c.time > c.plant.tempo) c.stage = 2; });
+                
+                desenhar();
+            }
+            requestAnimationFrame(loop);
+        }
+
+        function desenhar() {
+            ctx.fillStyle = "#388e3c"; ctx.fillRect(0, 0, canvas.width, canvas.height); // Fundo
+            
+            arvores.forEach(a => drawTree(a.x, a.y));
+
+            // Cama
+            ctx.fillStyle = "#5d4037"; ctx.fillRect(cama.x-5, cama.y-5, cama.w+10, cama.h+10);
+            ctx.fillStyle = "#1e88e5"; ctx.fillRect(cama.x, cama.y, cama.w, cama.h);
+            ctx.fillStyle = "white"; ctx.fillRect(cama.x+10, cama.y+10, 35, 25);
+
+            // Mercado Detalhado
+            drawMarket(mercado);
+
+            const renderC = (c) => {
+                ctx.fillStyle = c.watered ? "#2e1a10" : "#4e342e"; ctx.fillRect(c.x, c.y, c.w, c.h);
+                if(c.stage === 1) ctx.font = "40px Arial", ctx.fillText("🌱", c.x+35, c.y+60);
+                if(c.stage === 2) ctx.font = "40px Arial", ctx.fillText(c.plant.emoji, c.x+35, c.y+60);
+                if(c.stage === 1 && c.watered) {
+                    let prog = (Date.now() - c.time) / c.plant.tempo;
+                    ctx.fillStyle = "#ffeb3b"; ctx.fillRect(c.x, c.y+c.h, c.w * prog, 6);
+                }
+            };
+            canteirosSet1.forEach(renderC);
+
+            if(!save.landUnlocked) {
+                ctx.fillStyle = "rgba(0,0,0,0.3)"; ctx.fillRect(1000, 200, 600, 500);
+                ctx.fillStyle = "#795548"; ctx.fillRect(placaExpansao.x, placaExpansao.y, placaExpansao.w, placaExpansao.h);
+                ctx.fillStyle = "white"; ctx.font = "bold 12px Arial"; ctx.fillText("VENDE-SE", placaExpansao.x+5, placaExpansao.y+30);
+                ctx.fillText("$300", placaExpansao.x+18, placaExpansao.y+50);
+            } else {
+                canteirosSet2.forEach(renderC);
+            }
+
+            // Player (Fazendeiro)
+            ctx.fillStyle = "#fbc02d"; ctx.fillRect(player.x-5, player.y+5, player.w+10, 6); // Chapéu
+            ctx.fillStyle = "#ffccbc"; ctx.fillRect(player.x+5, player.y+5, player.w-10, 22); // Rosto
+            ctx.fillStyle = "#d32f2f"; ctx.fillRect(player.x, player.y+22, player.w, 25); // Camisa
+            ctx.fillStyle = "#1a237e"; ctx.fillRect(player.x, player.y+47, player.w, 10); // Calça
+
+            // Floating Texts
+            for(let i = floatingTexts.length-1; i >= 0; i--) {
+                let f = floatingTexts[i]; ctx.fillStyle = `rgba(255,255,0,${f.alpha})`;
+                ctx.font = "bold 20px Arial"; ctx.fillText(f.val, f.x, f.y);
+                f.y -= 1; f.alpha -= 0.02; if(f.alpha <= 0) floatingTexts.splice(i, 1);
+            }
+
+            if(mode === "dormindo") {
+                ctx.fillStyle = "rgba(0,0,0,0.85)"; ctx.fillRect(0,0,canvas.width,canvas.height);
+                ctx.fillStyle = "#ffeb3b"; ctx.font = "40px Arial"; ctx.fillText("Zzz...", canvas.width/2-30, canvas.height/2);
+            }
+        }
+
+        updateUI(); loop();
+    </script>
+</body>
+</html>
